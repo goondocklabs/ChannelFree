@@ -145,13 +145,23 @@ class Library:
         return None
 
 
+LOOSE_JUNK_RE = re.compile(r"\s*[~|]?\s*\b(?:official\s+(?:hd\s+)?(?:music\s+)?video|(?:4k|hd)\s+(?:music\s+)?video|official\s+promo|warner\s+vault)\b.*$", re.IGNORECASE)
+FEAT_RE = re.compile(r"\s*[\(\[]?\b(?:ft|feat|featuring)\b\.?\s.*$", re.IGNORECASE)
 QUOTED_NAME_RE = re.compile(r'^(?P<artist>[^"\u201c\u201d]+?)\s*(?:[-\u2013\u2014:]\s*)?["\u201c\u201d](?P<title>[^"\u201c\u201d]+)["\u201c\u201d](?P<rest>.*)$')
 BRACKET_ARTIST_RE = re.compile(r"^(?P<title>[^\[]+?)\s*\[(?P<artist>[^\]]+)\]\s*$")
 
 
 def parse(stem):
     # Downloaded names often carry "(Official Music Video)", "[HD]", "(Remastered 2009)" and so on.
-    stem = stem.replace("_", " ").strip()
+    stem = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", stem.replace("_", " ")).strip()
+    # Quotes stripped by the download leave double spaces: 'Talking Heads  Burning Down the House   - Bohemia Afterdark'
+    gap = re.match(r"^(?P<a>[^-]+?)\s{2,}(?P<t>[^-]+?)\s{2,}[-\u2013\u2014]\s.*$", stem)
+    if gap:
+        stem = '{} "{}"'.format(gap.group("a"), gap.group("t"))
+    stem = re.sub(r"\s{2,}", " ", stem).strip()
+    stem = JUNK_RE.sub("", stem).strip()
+    # Unbracketed extras: "~Official Video", "4K Video", "Official Music Video", "| Warner Vault"
+    stem = LOOSE_JUNK_RE.sub("", stem).strip(" ~|-")
     # Talking Heads "Burning Down the House" - Bohemia Afterdark  (anything after the quotes is the source)
     q = QUOTED_NAME_RE.match(stem)
     if q and " - " not in q.group("title"):
@@ -178,8 +188,8 @@ def parse(stem):
     if not m:
         return None
     return {
-        "artist": m.group("artist").strip(),
-        "title": m.group("title").strip(),
+        "artist": FEAT_RE.sub("", m.group("artist")).strip(),
+        "title": FEAT_RE.sub("", m.group("title")).strip(),
         "year": m.group("year"),
         "genre": (m.group("genre") or "").strip() or None,
     }
@@ -359,6 +369,32 @@ def jellyfin_scan(url, key):
         return r.status
 
 
+def claude_identify(raw):
+    """Last resort for a messy name: ask Claude for artist, song and original release year. None if unsure."""
+    try:
+        import mvpopup
+        key = mvpopup.api_key()
+        if not key:
+            return None
+        body = json.dumps({"model": mvpopup.MODEL, "max_tokens": 120, "messages": [{"role": "user", "content":
+            "This is the file name of a downloaded music video: \"{}\"\n"
+            "Which song is it? Reply with only JSON like {{\"artist\": \"...\", \"title\": \"...\", \"year\": 1999}} "
+            "using the artist and song names as they're usually written and the year the song first came out "
+            "(the original single, not a remaster or reissue). Reply {{\"unknown\": true}} if you aren't sure."
+            .format(raw)}]}).encode("utf-8")
+        res = mvpopup.http_json("https://api.anthropic.com/v1/messages", data=body, headers={
+            "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+        text = "".join(b.get("text", "") for b in res.get("content", []) if b.get("type") == "text")
+        m = re.search(r"\{.*\}", text, re.S)
+        d = json.loads(m.group(0)) if m else {}
+        year = str(d.get("year") or "")
+        if d.get("unknown") or not d.get("artist") or not d.get("title") or not re.fullmatch(r"(19|20)\d\d", year):
+            return None
+        return {"artist": str(d["artist"]).strip(), "title": str(d["title"]).strip(), "year": year, "genre": None}
+    except Exception:
+        return None
+
+
 def who_sings(title):
     """Artist for a video named only by its song ("St. Elmo's Fire (Man in Motion)"): ask Claude, then MusicBrainz."""
     try:
@@ -452,6 +488,18 @@ def main():
                 info["year"] = year
                 looked_up.append("{} - {} ({}{})".format(info["artist"], info["title"], year,
                                                         ", Wikipedia" if wyear else ", MusicBrainz"))
+    # Still no year (or no sensible name): ask Claude to identify the song from the raw file name.
+    if not args.no_lookup:
+        for name, info in list(infos.items()):
+            if info and info["year"]:
+                continue
+            ci = claude_identify(os.path.splitext(name)[0])
+            if ci:
+                if info and info.get("genre"):
+                    ci["genre"] = info["genre"]
+                print("Identified by Claude: {} -> {} - {} ({})".format(name, ci["artist"], ci["title"], ci["year"]))
+                looked_up.append("{} - {} ({}, Claude)".format(ci["artist"], ci["title"], ci["year"]))
+                infos[name] = ci
     known = sorted(int(v["year"]) for v in infos.values() if v and v["year"])
     if len(known) >= 3 and known[-1] - known[0] <= 12:
         typical = str(known[len(known) // 2])
