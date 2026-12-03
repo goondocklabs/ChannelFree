@@ -679,7 +679,7 @@
                 // AUTO-ADD line: plain sentence with removable rule chips
                 var KIND_WORD = { genre: '', studio: 'from ', tag: 'tagged ' };
                 function ruleChip(cls, kind, name, scope) {
-                    var sc = { movies: ' (movies)', shows: ' (shows)' }[scope] || '';
+                    var sc = { movies: ' (movies)', shows: ' (shows)', musicvideos: ' (music videos)' }[scope] || '';
                     var label = KIND_WORD[kind] + (kind === 'tag' ? '“' + esc(name) + '”' : esc(name)) + sc;
                     return '<span class="q-chip ' + cls + '">' + label + ' <button type="button" data-kind="' + kind + '" data-name="' + esc(name) + '" title="Remove rule" aria-label="Remove rule">×</button></span>';
                 }
@@ -1082,6 +1082,9 @@
                     var b = e.target.closest('button[data-val]');
                     if (b) { $('#QuasiSearch').value = ''; setFind(b.getAttribute('data-val')); $('#QuasiSearch').focus(); }
                 });
+                $('#QuasiGenreScope').addEventListener('change', function () {
+                    if (findMode !== 'titles') { runFind(); }
+                });
                 $('#QuasiSearch').addEventListener('input', function () {
                     clearTimeout(searchTimer);
                     searchTimer = setTimeout(runFind, findMode === 'titles' ? 300 : 120);
@@ -1130,17 +1133,25 @@
                     function draw() {
                         if (findMode !== kind) { return; }
                         var lq = q.toLowerCase();
-                        var list = (ruleLists[kind] || []).filter(function (g) { return !lq || g.name.toLowerCase().indexOf(lq) >= 0; });
+                        // Respect the type dropdown: only count (and only list) what the rule would actually add.
+                        var scope = $('#QuasiGenreScope').value;
+                        function inScope(g) {
+                            return scope === 'shows' ? (g.shows || 0)
+                                : scope === 'movies' ? (g.movies || 0)
+                                : scope === 'musicvideos' ? (g.musicVideos || 0)
+                                : (g.movies || 0) + (g.shows || 0);
+                        }
+                        var list = (ruleLists[kind] || []).filter(function (g) { return (!lq || g.name.toLowerCase().indexOf(lq) >= 0) && inScope(g) > 0; });
                         list.sort(function (a, b) {
                             var as = lq && a.name.toLowerCase().indexOf(lq) === 0 ? 0 : 1, bs = lq && b.name.toLowerCase().indexOf(lq) === 0 ? 0 : 1;
-                            return as - bs || (b.movies + b.shows + (b.musicVideos || 0)) - (a.movies + a.shows + (a.musicVideos || 0));
+                            return as - bs || inScope(b) - inScope(a);
                         });
                         var shown = list.slice(0, 40);
                         var html = shown.map(function (g) {
                             var parts = [];
-                            if (g.shows) { parts.push(g.shows + (g.shows === 1 ? ' show' : ' shows')); }
-                            if (g.movies) { parts.push(g.movies + (g.movies === 1 ? ' movie' : ' movies')); }
-                            if (g.musicVideos) { parts.push(g.musicVideos + (g.musicVideos === 1 ? ' music video' : ' music videos')); }
+                            if (g.shows && (scope === 'all' || scope === 'shows')) { parts.push(g.shows + (g.shows === 1 ? ' show' : ' shows')); }
+                            if (g.movies && (scope === 'all' || scope === 'movies')) { parts.push(g.movies + (g.movies === 1 ? ' movie' : ' movies')); }
+                            if (g.musicVideos && scope === 'musicvideos') { parts.push(g.musicVideos + (g.musicVideos === 1 ? ' music video' : ' music videos')); }
                             var st = ruleState(kind, g.name);
                             var label = kind === 'tag' ? '#' + esc(g.name) : esc(g.name);
                             var acts = st === 'inc'
