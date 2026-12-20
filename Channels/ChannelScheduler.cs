@@ -614,18 +614,43 @@ public static class ChannelScheduler
 
         state.Known[key] = allIds;
 
-        var first = ordered.FindIndex(e => e.Id == deck[0]);
-        if (first < 0)
+        // Draw the top card. It always leaves the deck, even if something below goes wrong,
+        // so a bad card can never get the same episode stuck on repeat.
+        var drawn = deck[0];
+        deck.RemoveAt(0);
+        var drawnAt = ordered.FindIndex(e => e.Id == drawn);
+        if (drawnAt < 0)
         {
-            first = 0;
+            // Card no longer belongs to this show (re-scanned / moved): play the next card instead.
+            return deck.Count > 0 ? DrawEpisodeBlock(state, seriesId, inARow) : new List<Guid> { ordered[Random.Shared.Next(ordered.Count)].Id };
         }
 
-        // Landed on a "Part 2"? Start at its Part 1 instead.
-        while (first > 0 && PartTwoPlus.IsMatch(ordered[first].Name ?? string.Empty))
+        // Landed on a "Part 2"? Start at its Part 1 instead, but only walk back through real parts of the story.
+        var first = drawnAt;
+        while (first > 0
+            && PartTwoPlus.IsMatch(ordered[first].Name ?? string.Empty)
+            && (PartOne.IsMatch(ordered[first - 1].Name ?? string.Empty) || PartTwoPlus.IsMatch(ordered[first - 1].Name ?? string.Empty)))
         {
             first--;
         }
 
+        var block = BuildBlock(ordered, first, inARow);
+        if (!block.Contains(drawn))
+        {
+            // The walk back didn't lead to the drawn episode: just start at the drawn episode.
+            block = BuildBlock(ordered, drawnAt, inARow);
+        }
+
+        foreach (var id in block)
+        {
+            deck.Remove(id);
+        }
+
+        return block;
+    }
+
+    private static List<Guid> BuildBlock(List<MediaBrowser.Controller.Entities.TV.Episode> ordered, int first, int inARow)
+    {
         var block = new List<Guid>();
         for (var k = first; k < ordered.Count && block.Count < inARow + 3; k++)
         {
@@ -646,11 +671,6 @@ public static class ChannelScheduler
         if (block.Count == 0)
         {
             block.Add(ordered[first].Id);
-        }
-
-        foreach (var id in block)
-        {
-            deck.Remove(id);
         }
 
         return block;
