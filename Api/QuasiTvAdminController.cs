@@ -229,7 +229,7 @@ public class QuasiTvAdminController : ControllerBase
         var idx = ChannelScheduler.Index(_library);
         var tags = string.Equals(kind, "tag", StringComparison.OrdinalIgnoreCase);
         var studios = string.Equals(kind, "studio", StringComparison.OrdinalIgnoreCase);
-        Func<BaseItem, string[]?> field = tags ? i => i.Tags : studios ? i => i.Studios : i => i.Genres;
+        Func<BaseItem, string[]?> field = tags ? i => i.Tags : studios ? ReleasedBy.Studios : i => i.Genres;
 
         var movies = idx.Movies.SelectMany(m => field(m) ?? Array.Empty<string>()).GroupBy(g => g, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
         var shows = idx.Series.SelectMany(x => field(x) ?? Array.Empty<string>()).GroupBy(g => g, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);

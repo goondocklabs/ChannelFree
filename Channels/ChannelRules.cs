@@ -361,7 +361,7 @@ public static class ChannelRules
 
         IncludeBy(o?.IncludeGenres ?? new List<string>(), i => i.Genres, "Genre: ");
         IncludeBy(o?.IncludeTags ?? new List<string>(), i => i.Tags, "Tag: ");
-        IncludeBy(o?.IncludeStudios ?? new List<string>(), i => i.Studios, "Studio: ");
+        IncludeBy(o?.IncludeStudios ?? new List<string>(), ReleasedBy.Studios, "Studio: ");
 
         var excludeGenres = (o?.ExcludeGenres ?? new List<string>()).ToArray();
         var excludeTags = (o?.ExcludeTags ?? new List<string>()).ToArray();
@@ -373,7 +373,7 @@ public static class ChannelRules
                 BaseItem? item = u.IsSeries
                     ? (idx.SeriesById.TryGetValue(u.Id, out var sh) ? sh : null)
                     : (idx.Playable.TryGetValue(u.Id, out var pl) ? pl : null);
-                if (item is not null && (HasAny(item.Genres, excludeGenres) || HasAny(item.Tags, excludeTags) || HasAny(item.Studios, excludeStudios)))
+                if (item is not null && (HasAny(item.Genres, excludeGenres) || HasAny(item.Tags, excludeTags) || HasAny(ReleasedBy.Studios(item), excludeStudios)))
                 {
                     units.Remove(u.Id);
                 }
