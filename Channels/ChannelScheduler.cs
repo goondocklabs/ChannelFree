@@ -90,6 +90,12 @@ public static class ChannelScheduler
                     Plugin.Instance!.SaveConfiguration();
                 }
 
+                // Files renamed or moved since last time? Point hand-picked titles at their new ids first.
+                if (TitleKeeper.Sync(_index, Config))
+                {
+                    Plugin.Instance!.SaveConfiguration();
+                }
+
                 _channels = ChannelRules.AllDefs(_index, Config)
                     .Where(def => ChannelRules.OnAir(def, Config))
                     .Select(def =>
