@@ -58,6 +58,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Editor changes per channel (enable, rename, renumber, added/removed titles).</summary>
     public List<ChannelOverride> Overrides { get; set; } = new();
 
+    /// <summary>IMDb / TMDb / TVDb ids of every hand-picked title, so picks survive renamed or moved files.</summary>
+    public List<KnownTitle> KnownTitles { get; set; } = new();
+
     /// <summary>1 = built-in channel names migrated (0.9.2 generic defaults; older installs keep their old names).</summary>
     public int NamesVersion { get; set; }
 
@@ -204,6 +207,14 @@ public class ShowBlock
     public Guid SeriesId { get; set; }
 
     public int Count { get; set; }
+}
+
+/// <summary>A hand-picked title and the outside ids that identify it.</summary>
+public class KnownTitle
+{
+    public Guid Id { get; set; }
+
+    public List<string> Keys { get; set; } = new();
 }
 
 /// <summary>A hand-made channel.</summary>
