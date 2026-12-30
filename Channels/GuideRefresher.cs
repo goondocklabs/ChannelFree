@@ -30,6 +30,10 @@ public static class GuideRefresher
     }
 
     private static bool _pendingUrgent;
+    private static DateTime? _waitingSince;
+
+    /// <summary>With a TV on around the clock the guide still has to catch up some time. The plan is steady for 24 hours, so this is early enough.</summary>
+    private static readonly TimeSpan LongestWait = TimeSpan.FromHours(16);
 
     // What the settings page shows: idle | pending | waiting | running
     private static volatile string _phase = "idle";
@@ -85,22 +89,22 @@ public static class GuideRefresher
                         _phase = "waiting";
                     }
 
-                    var waited = TimeSpan.Zero;
-                    while (StreamRegistry.AnyActive && waited < TimeSpan.FromHours(8))
+                    var since = _waitingSince ??= DateTime.UtcNow;
+                    while (StreamRegistry.AnyActive && DateTime.UtcNow - since < LongestWait)
                     {
                         await Task.Delay(TimeSpan.FromSeconds(30), cts.Token).ConfigureAwait(false);
-                        waited += TimeSpan.FromSeconds(30);
                     }
 
                     // Give a channel-surfer a moment before refreshing.
                     await Task.Delay(TimeSpan.FromSeconds(20), cts.Token).ConfigureAwait(false);
-                    if (StreamRegistry.AnyActive)
+                    if (StreamRegistry.AnyActive && DateTime.UtcNow - since < LongestWait)
                     {
                         Request(waitUntilIdle: true); // someone tuned back in; try again later
                         return;
                     }
                 }
 
+                _waitingSince = null;
                 _phase = "running";
                 await Run().ConfigureAwait(false);
                 _lastDoneUtc = DateTime.UtcNow;

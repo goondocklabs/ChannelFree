@@ -164,6 +164,13 @@
             #QuasiTvConfigPage .cf-start .cf-btn.primary { padding:12px 22px; font-size:1.05em; }
             #QuasiTvConfigPage .cf-err { color:#ff9a8f; font-size:.9em; margin-top:6px; }
             #QuasiTvConfigPage .cf-ok { color:#8fe0ae; font-weight:600; }
+            /* programming */
+            #QuasiTvConfigPage .cf-days { display:inline-flex; flex-wrap:wrap; gap:4px; }
+            #QuasiTvConfigPage .cf-days button { border:1px solid rgba(255,255,255,.18); background:transparent; color:inherit; border-radius:8px; padding:5px 8px; cursor:pointer; }
+            #QuasiTvConfigPage .cf-days button.on { background:var(--cf-blue); border-color:var(--cf-blue); color:#fff; font-weight:600; }
+            #QuasiTvConfigPage .cf-when-line .cf-in.cf-time { width:8.5em; }
+            #QuasiTvConfigPage .cf-block .cf-in[type=text] { width:11em; }
+            #QuasiTvConfigPage .cf-block { border-top:1px solid rgba(255,255,255,.1); padding:10px 0; display:flex; flex-direction:column; gap:8px; }
             /* settings */
             #QuasiTvConfigPage .cf-settings > summary { cursor:pointer; font-weight:600; padding:10px 0; }
             #QuasiTvConfigPage .cf-settings h3 { margin:1.4em 0 .4em; }
@@ -271,6 +278,17 @@
                             <div class="inputContainer"><input is="emby-input" type="number" id="BumperVolumeDb" min="-40" max="6" label="Stinger volume (dB, negative = quieter)" /></div>
                             <p class="cf-hint">Your own stingers: put audio files in <code>config/plugins/configurations/CablePackage/bumper-sounds/</code> — one is picked at random.</p>
 
+                            <h3 id="CfAdsSettings">Commercial breaks</h3>
+                            <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="Commercials" /><span>Play old commercials and trailers between movies</span></label></div>
+                            <div class="inputContainer"><input is="emby-input" type="text" id="CommercialsFolder" label="Folder with your clips (as Jellyfin sees it, e.g. /media2/Commercials)" /></div>
+                            <div class="inputContainer"><input is="emby-input" type="number" id="CommercialSeconds" min="10" max="600" label="Length of a break (seconds)" /></div>
+                            <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="CommercialsBetweenShows" /><span>Also between TV shows</span></label></div>
+                            <p class="cf-hint">Clips right in the folder play on every channel. Clips in a subfolder named after a channel, like <code>Fright Night</code> or <code>107</code>, play only there, so scary trailers stay off the kids' channels. Keep the folder out of your Jellyfin libraries. Clips can be 3 seconds to 5 minutes long. <b id="CfAdsStatus"></b></p>
+
+                            <h3>Haven't Seen It</h3>
+                            <div class="selectContainer"><select is="emby-select" id="SeenUserId" label="Whose watched list counts"><option value="">The server's admins</option></select></div>
+                            <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="SeenOnChannels" /><span>Count a movie as seen once about 70% of it has played on a channel</span></label></div>
+
                             <h3>Web &amp; LG</h3>
                             <div class="checkboxContainer"><label><input is="emby-checkbox" type="checkbox" id="DownArrowBanner" /><span>First Down press on a channel shows a mini info banner; press again for the normal controls</span></label></div>
 
@@ -353,6 +371,34 @@
                                 <input id="CfSeasonEndD" class="cf-in cf-day" type="number" min="1" max="31" placeholder="day" />
                             </div>
                             <div class="cf-when-sum" id="CfSeasonSummary"></div>
+                        </div>
+                        <div class="cf-panel cf-when-card">
+                            <div class="cf-when-head">Time of day <button class="cf-link" id="CfBlockAdd" type="button">+ Add a block</button></div>
+                            <p class="cf-hint">Play certain things at certain times, like cartoons on Saturday morning and the scary stuff after 10 PM. Outside these times the channel plays as usual.</p>
+                            <div id="CfBlocks"></div>
+                            <p><button class="cf-btn primary" id="CfBlocksSave" type="button" style="display:none;">Save time of day</button></p>
+                        </div>
+                        <div class="cf-panel cf-when-card">
+                            <div class="cf-when-head">Marathons</div>
+                            <p class="cf-hint">Runs a whole movie series in order. It picks a different series each time from the ones with 3 or more movies on this channel. No days picked = off.</p>
+                            <div class="cf-when-line"><span class="cf-days" id="CfMarathonDays"><button type="button" data-day="0">Sun</button><button type="button" data-day="1">Mon</button><button type="button" data-day="2">Tue</button><button type="button" data-day="3">Wed</button><button type="button" data-day="4">Thu</button><button type="button" data-day="5">Fri</button><button type="button" data-day="6">Sat</button></span></div>
+                            <div class="cf-when-line">Starts around <input id="CfMarathonStart" class="cf-in cf-time" type="time" />
+                                <select id="CfMarathonEvery" class="cf-sel"><option value="weekly">every week</option><option value="biweekly">every other week</option><option value="monthly">first week of the month</option></select></div>
+                            <div class="cf-when-head" style="margin-top:14px;">Double features</div>
+                            <p class="cf-hint">Two movies that go together, back to back.</p>
+                            <div class="cf-when-line"><span class="cf-days" id="CfDoubleDays"><button type="button" data-day="0">Sun</button><button type="button" data-day="1">Mon</button><button type="button" data-day="2">Tue</button><button type="button" data-day="3">Wed</button><button type="button" data-day="4">Thu</button><button type="button" data-day="5">Fri</button><button type="button" data-day="6">Sat</button></span></div>
+                            <div class="cf-when-line">Starts around <input id="CfDoubleStart" class="cf-in cf-time" type="time" /></div>
+                        </div>
+                        <div class="cf-panel cf-when-card">
+                            <div class="cf-when-head">Late night host</div>
+                            <p class="cf-hint">Mortimer Shoals, keeper of the dead light, introduces the late movies in place of the Up Next card.</p>
+                            <label><input id="CfHost" type="checkbox" /> Let him host this channel</label>
+                            <div class="cf-when-line">From <input id="CfHostStart" class="cf-in cf-time" type="time" /> until 5:00 AM</div>
+                        </div>
+                        <div class="cf-panel cf-when-card" id="CfUnseenCard">
+                            <div class="cf-when-head">Haven't seen it</div>
+                            <label id="CfUnseenRow"><input id="CfUnseen" type="checkbox" /> Leave out movies we've already seen</label>
+                            <p class="cf-hint" id="CfUnseenHint"></p>
                         </div>
                     </div>
 
@@ -729,6 +775,7 @@
                         setMonthDay('End', d.seasonEnd);
                         seasonDates = !!(d.seasonStart && d.seasonEnd);
                         renderWhen();
+                        renderExtras(d);
                         inOrder = d.order === 'inorder';
                         weighted = !!d.weighted;
                         ranking = (d.ranking || []).slice();
@@ -911,6 +958,93 @@
                     if (!seasonDates) { setMonthDay('Start', ''); setMonthDay('End', ''); }
                     renderWhen();
                     saveSeason();
+                });
+
+                // ---- time of day, marathons, host, haven't seen it
+                var blocks = [];
+                var RATINGS = { family: 'Family friendly (up to PG)', teen: 'Up to PG-13', adult: 'Only R and unrated' };
+                function setDays(sel, v) { $$(sel + ' button').forEach(function (b) { b.classList.toggle('on', (v || '').indexOf(b.getAttribute('data-day')) >= 0); }); }
+                function getDays(root) { return Array.prototype.map.call(root.querySelectorAll('button.on'), function (b) { return b.getAttribute('data-day'); }).join(''); }
+                function renderExtras(d) {
+                    blocks = (d.dayBlocks || []).map(function (b) { return { Days: b.days, Start: b.start, End: b.end, Kind: b.kind, Value: b.value, WholeLibrary: b.wholeLibrary }; });
+                    drawBlocks(false);
+                    setDays('#CfMarathonDays', d.marathonDays);
+                    $('#CfMarathonStart').value = d.marathonStart;
+                    $('#CfMarathonEvery').value = d.marathonEvery;
+                    setDays('#CfDoubleDays', d.doubleDays);
+                    $('#CfDoubleStart').value = d.doubleStart;
+                    $('#CfHost').checked = !!d.host;
+                    $('#CfHostStart').value = d.hostStart;
+                    $('#CfUnseen').checked = !!d.unseenOnly;
+                    $('#CfUnseenRow').style.display = d.isUnseen ? 'none' : '';
+                    $('#CfUnseenHint').textContent = d.isUnseen
+                        ? 'This channel plays every movie you haven\'t seen. Already seen one? Take it off with ⋯ on its poster and it won\'t come back here.'
+                        : 'Goes by the watched marks in Jellyfin, plus movies that mostly played on a channel.';
+                }
+                function drawBlocks(dirty) {
+                    var names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+                    $('#CfBlocks').innerHTML = blocks.map(function (b, i) {
+                        function opt(v, t, cur) { return '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + t + '</option>'; }
+                        var what = b.Kind === 'rating'
+                            ? '<select class="cf-sel" data-f="Value">' + Object.keys(RATINGS).map(function (k) { return opt(k, RATINGS[k], b.Value); }).join('') + '</select>'
+                            : '<input class="cf-in" data-f="Value" type="text" placeholder="' + (b.Kind === 'genre' ? 'Animation' : 'halloween') + '" value="' + esc(b.Value) + '" />';
+                        return '<div class="cf-block" data-i="' + i + '"><div class="cf-days">' + names.map(function (n, k) {
+                                return '<button type="button" data-day="' + k + '"' + (b.Days.indexOf(String(k)) >= 0 ? ' class="on"' : '') + '>' + n + '</button>';
+                            }).join('') + '</div>' +
+                            '<div class="cf-when-line"><input class="cf-in cf-time" type="time" data-f="Start" value="' + esc(b.Start) + '" /> to <input class="cf-in cf-time" type="time" data-f="End" value="' + esc(b.End) + '" /></div>' +
+                            '<div class="cf-when-line">Play <select class="cf-sel" data-f="Kind">' + opt('rating', 'by rating', b.Kind) + opt('genre', 'a genre', b.Kind) + opt('tag', 'a keyword tag', b.Kind) + '</select> ' + what + '</div>' +
+                            '<div class="cf-when-line">from <select class="cf-sel" data-f="WholeLibrary">' + opt('', 'what\'s on this channel', b.WholeLibrary ? '1' : '') + opt('1', 'the whole library', b.WholeLibrary ? '1' : '') + '</select>' +
+                            ' <button class="cf-link" type="button" data-del="1">Remove</button></div></div>';
+                    }).join('');
+                    $('#CfBlocksSave').style.display = dirty ? '' : 'none';
+                }
+                $('#CfBlockAdd').addEventListener('click', function () {
+                    blocks.push({ Days: '0123456', Start: '06:00', End: '12:00', Kind: 'rating', Value: 'family', WholeLibrary: false });
+                    drawBlocks(true);
+                });
+                $('#CfBlocks').addEventListener('click', function (e) {
+                    var box = e.target.closest('.cf-block');
+                    if (!box) { return; }
+                    var i = parseInt(box.getAttribute('data-i'), 10);
+                    if (e.target.getAttribute('data-del')) { blocks.splice(i, 1); drawBlocks(true); return; }
+                    if (e.target.getAttribute('data-day')) {
+                        e.target.classList.toggle('on');
+                        blocks[i].Days = getDays(box);
+                        $('#CfBlocksSave').style.display = '';
+                    }
+                });
+                $('#CfBlocks').addEventListener('change', function (e) {
+                    var f = e.target.getAttribute('data-f'), box = e.target.closest('.cf-block');
+                    if (!f || !box) { return; }
+                    var b = blocks[parseInt(box.getAttribute('data-i'), 10)];
+                    b[f] = f === 'WholeLibrary' ? e.target.value === '1' : e.target.value;
+                    if (f === 'Kind') { b.Value = b.Kind === 'rating' ? 'family' : ''; drawBlocks(true); }
+                    $('#CfBlocksSave').style.display = '';
+                });
+                $('#CfBlocksSave').addEventListener('click', function () {
+                    if (blocks.some(function (b) { return !b.Days || !b.Start || !b.End || !String(b.Value).trim(); })) { toast('Pick days, times and what to play for every block'); return; }
+                    saveSettings({ DayBlocks: blocks }, 'Time of day saved').then(function () { $('#CfBlocksSave').style.display = 'none'; });
+                });
+                [['#CfMarathonDays', 'MarathonDays'], ['#CfDoubleDays', 'DoubleDays']].forEach(function (x) {
+                    $(x[0]).addEventListener('click', function (e) {
+                        if (!e.target.getAttribute('data-day')) { return; }
+                        e.target.classList.toggle('on');
+                        var body = {};
+                        body[x[1]] = getDays($(x[0]));
+                        saveSettings(body, body[x[1]] ? 'Days saved' : 'Turned off');
+                    });
+                });
+                [['#CfMarathonStart', 'MarathonStart'], ['#CfMarathonEvery', 'MarathonEvery'], ['#CfDoubleStart', 'DoubleStart'], ['#CfHostStart', 'HostStart']].forEach(function (x) {
+                    $(x[0]).addEventListener('change', function () {
+                        if (!this.value) { return; }
+                        var body = {};
+                        body[x[1]] = this.value;
+                        saveSettings(body, 'Saved');
+                    });
+                });
+                $('#CfHost').addEventListener('change', function () { saveSettings({ Host: this.checked }, this.checked ? 'Mortimer is on duty' : 'Mortimer has the night off'); });
+                $('#CfUnseen').addEventListener('change', function () {
+                    saveSettings({ UnseenOnly: this.checked }, this.checked ? 'Only movies you haven\'t seen' : 'Seen movies are back').then(function () { loadDetail(current, true); });
                 });
 
                 $('#QuasiDetailEnabled').addEventListener('change', function () {
@@ -1271,6 +1405,13 @@
                     $('#QuasiXml').textContent = base + '/QuasiTV/guide.xml?token=' + config.StreamToken;
                 }
 
+                function adsStatus(scan) {
+                    getJson('commercials' + (scan ? '?scan=true' : '')).then(function (st) {
+                        $('#CfAdsStatus').textContent = st.clips ? 'Found ' + st.clips + ' clips, ' + st.minutes + ' minutes in all.' : (st.problem || '');
+                        if (scan) { setTimeout(function () { adsStatus(false); }, 15000); }
+                    });
+                }
+
                 page.addEventListener('pageshow', function () {
                     Dashboard.showLoadingMsg();
                     ApiClient.getPluginConfiguration(pluginId).then(function (config) {
@@ -1297,6 +1438,16 @@
                         $('#PopupVideo').checked = !!config.PopupVideo;
                         $('#PopupVideoSound').checked = config.PopupVideoSound !== false;
                         $('#PopupVideoMaxPerVideo').value = config.PopupVideoMaxPerVideo || 5;
+                        $('#Commercials').checked = !!config.Commercials;
+                        $('#CommercialsFolder').value = config.CommercialsFolder || '';
+                        $('#CommercialSeconds').value = config.CommercialSeconds || 90;
+                        $('#CommercialsBetweenShows').checked = !!config.CommercialsBetweenShows;
+                        $('#SeenOnChannels').checked = config.SeenOnChannels !== false;
+                        ApiClient.getUsers().then(function (users) {
+                            $('#SeenUserId').innerHTML = '<option value="">The server\'s admins</option>' + users.map(function (u) { return '<option value="' + esc(u.Id) + '">' + esc(u.Name) + '</option>'; }).join('');
+                            $('#SeenUserId').value = config.SeenUserId || '';
+                        });
+                        adsStatus(false);
                         $('#GuideEnabled').checked = !!config.GuideEnabled;
                         $('#GuideNumber').value = config.GuideNumber || 1;
                         $('#GuideTitle').value = config.GuideTitle || '';
@@ -1343,6 +1494,12 @@
                         config.PopupVideo = $('#PopupVideo').checked;
                         config.PopupVideoSound = $('#PopupVideoSound').checked;
                         config.PopupVideoMaxPerVideo = parseInt($('#PopupVideoMaxPerVideo').value, 10) || 5;
+                        config.Commercials = $('#Commercials').checked;
+                        config.CommercialsFolder = $('#CommercialsFolder').value.trim();
+                        config.CommercialSeconds = parseInt($('#CommercialSeconds').value, 10) || 90;
+                        config.CommercialsBetweenShows = $('#CommercialsBetweenShows').checked;
+                        config.SeenOnChannels = $('#SeenOnChannels').checked;
+                        config.SeenUserId = $('#SeenUserId').value || '';
                         config.DownArrowBanner = $('#DownArrowBanner').checked;
                         config.GuideEnabled = $('#GuideEnabled').checked;
                         config.GuideNumber = parseInt($('#GuideNumber').value, 10) || 1;
@@ -1357,6 +1514,7 @@
                             Dashboard.processPluginConfigurationUpdateResult(result);
                             loadList();
                             liveStatus();
+                            adsStatus(true);
                         });
                     });
                     return false;

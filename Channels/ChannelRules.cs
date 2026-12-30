@@ -36,6 +36,9 @@ public static class ChannelRules
         ["lifetime"] = "Lifetime", ["hbo"] = "HBO", ["shudder"] = "Shudder",
     };
 
+    /// <summary>The channel that only plays movies nobody has marked as seen.</summary>
+    public const string UnseenKey = "unseen";
+
     public static readonly IReadOnlyList<ChannelDef> Core = new[]
     {
         new ChannelDef("adultswim", "After Hours", 101, idx => Shows(idx, s =>
@@ -64,6 +67,8 @@ public static class ChannelRules
 
         new ChannelDef("kids", "Kids Classics", 108, idx => Movies(idx, m =>
             HasAny(m.Genres, "Family", "Animation") && RatingIn(m, KidsMovieRatings), "Kids movie")),
+
+        new ChannelDef(UnseenKey, "Haven't Seen It", 120, idx => Movies(idx, _ => true, "Not seen yet")),
     };
 
     /// <summary>Every channel that could exist: core + auto genre/network channels + your custom ones, with editor names/numbers applied.</summary>
@@ -135,6 +140,7 @@ public static class ChannelRules
 
         var scored = AllDefs(idx, cfg)
             .Where(d => d.Kind is ChannelKind.Core or ChannelKind.Genre or ChannelKind.Network)
+            .Where(d => d.Key != UnseenKey) // it holds everything, so it would crowd out the rest
             .Select(d =>
             {
                 var pool = Pool(d, idx, cfg);
@@ -443,7 +449,9 @@ public static class ChannelRules
             }
         }
 
-        return units.Values.Where(u => !removed.Contains(u.Id) && !Excluded(u, idx)).ToList();
+        var unseenOnly = o?.UnseenOnly == true || def.Key == UnseenKey;
+        return units.Values.Where(u => !removed.Contains(u.Id) && !Excluded(u, idx)
+            && !(unseenOnly && !u.IsSeries && idx.Playable.TryGetValue(u.Id, out var it) && Seen.Has(it))).ToList();
     }
 
     /// <summary>"movies:Comedy" -> ("movies", "Comedy"); bare "Comedy" -> ("all", "Comedy").</summary>
@@ -600,6 +608,38 @@ public static class ChannelRules
     private static bool HasAny(string[]? values, params string[] vs) => vs.Any(v => Has(values, v));
 
     private static bool AnyStudio(BaseItem i, string[] names) => HasAny(i.Studios, names);
+
+    private static readonly string[] TeenRatings = { "PG-13", "TV-14" };
+    private static readonly string[] FamilyRatings = { "G", "PG", "TV-Y", "TV-Y7", "TV-Y7-FV", "TV-G", "TV-PG", "Approved", "Passed" };
+
+    /// <summary>Everything a time of day block may play. Titles with no rating only count as "adult", to be on the safe side.</summary>
+    public static IReadOnlyList<Unit> BlockPool(DayBlock block, IReadOnlyList<Unit> own, LibraryIndex idx, IReadOnlyCollection<Guid> removed)
+    {
+        bool Fits(BaseItem i) => block.Kind.ToLowerInvariant() switch
+        {
+            "genre" => Has(i.Genres, block.Value),
+            "tag" => Has(i.Tags, block.Value),
+            _ => block.Value.ToLowerInvariant() switch
+            {
+                "family" => RatingIn(i, FamilyRatings),
+                "teen" => RatingIn(i, FamilyRatings) || RatingIn(i, TeenRatings),
+                _ => !RatingIn(i, FamilyRatings) && !RatingIn(i, TeenRatings)
+            }
+        };
+
+        IEnumerable<Unit> from = block.WholeLibrary
+            ? Movies(idx, _ => true, "Time of day").Concat(Shows(idx, _ => true, "Time of day")).Where(u => !removed.Contains(u.Id) && !Excluded(u, idx))
+            : own;
+        return from.Where(u =>
+        {
+            BaseItem? item = u.IsSeries
+                ? (idx.SeriesById.TryGetValue(u.Id, out var s) ? s : null)
+                : (idx.Playable.TryGetValue(u.Id, out var p) ? p : null);
+
+            // A single episode on a channel goes by its show.
+            return item is not null && Fits(item is Episode { Series: not null } ep ? ep.Series : item);
+        }).ToList();
+    }
 
     private static bool RatingIn(BaseItem i, params string[] ratings)
         => ratings.Any(r => string.Equals(r, i.OfficialRating, StringComparison.OrdinalIgnoreCase));
