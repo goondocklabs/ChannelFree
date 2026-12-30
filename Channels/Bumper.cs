@@ -33,7 +33,7 @@ public static class Bumper
         var inv = CultureInfo.InvariantCulture;
         var cfg = Plugin.Instance!.Configuration;
         var h = height;
-        var w = (int)Math.Round(h * 16 / 9.0 / 2) * 2;
+        var w = Frame.WidthFor(h);
         var d = slot.Bumper.TotalSeconds;
         var ds = d.ToString("0.000", inv);
         var fps = "30000/1001";
@@ -80,7 +80,7 @@ public static class Bumper
             title = title[..46] + "…";
         }
 
-        var fUp = Txt("b0.txt", "UP NEXT");
+        var fUp = Txt("b0.txt", slot.EventLabel?.ToUpperInvariant() ?? "UP NEXT");
         var fTitle = Txt("b1.txt", title);
         var fDetail = Txt("b2.txt", detail.Length > 60 ? detail[..58] + "…" : detail);
         var fWhen = Txt("b3.txt", when);

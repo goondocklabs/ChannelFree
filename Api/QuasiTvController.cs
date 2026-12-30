@@ -148,6 +148,11 @@ public class QuasiTvController : ControllerBase
                     w.WriteAttributeString("stop", XmlTvTime(slot.EndUtc));
                     w.WriteAttributeString("channel", ch.Id);
                     w.WriteElementString("title", ep is not null ? (ep.SeriesName ?? show?.Name ?? item.Name ?? "Untitled") : ChannelRules.DisplayName(item));
+                    if (ep is null && slot.EventLabel is not null)
+                    {
+                        w.WriteElementString("sub-title", slot.EventLabel);
+                    }
+
                     if (ep is not null && !string.IsNullOrWhiteSpace(ep.Name))
                     {
                         w.WriteElementString("sub-title", ep.Name);
@@ -340,6 +345,7 @@ public class QuasiTvController : ControllerBase
         var bumperBroken = false;
         var captionBroken = false;
         var popupBroken = false;
+        var brokenClips = new HashSet<string>(StringComparer.Ordinal);
         var firstRun = true; // the first program after tuning in starts a little early and is sent in a quick burst
 
         try
@@ -361,9 +367,24 @@ public class QuasiTvController : ControllerBase
                 }
 
                 var offset = now - slot.StartUtc;
-                var inBumper = offset < slot.Bumper;
-                var itemOffset = inBumper ? TimeSpan.Zero : offset - slot.Bumper;
-                var remaining = inBumper ? slot.Bumper - offset : slot.Play - itemOffset;
+                // Commercials first, then the bumper, then the program.
+                Clip? clip = null;
+                var clipOffset = offset;
+                foreach (var c in slot.Breaks)
+                {
+                    if (clipOffset.Ticks < c.Ticks)
+                    {
+                        clip = c;
+                        break;
+                    }
+
+                    clipOffset -= TimeSpan.FromTicks(c.Ticks);
+                }
+
+                offset -= slot.BreakTime;
+                var inBumper = clip is null && offset < slot.Bumper;
+                var itemOffset = clip is not null || inBumper ? TimeSpan.Zero : offset - slot.Bumper;
+                var remaining = clip is not null ? TimeSpan.FromTicks(clip.Ticks) - clipOffset : inBumper ? slot.Bumper - offset : slot.Play - itemOffset;
                 if (remaining < TimeSpan.FromMilliseconds(300))
                 {
                     await Task.Delay(remaining > TimeSpan.Zero ? remaining : TimeSpan.FromMilliseconds(50), ct).ConfigureAwait(false);
@@ -373,7 +394,7 @@ public class QuasiTvController : ControllerBase
                 // Tuning in: players wait for several seconds of video before showing anything, and a live channel
                 // only makes video in real time. So start a few seconds back and send those seconds in one quick burst.
                 var lead = TimeSpan.Zero;
-                if (firstRun && !inBumper)
+                if (firstRun && !inBumper && clip is null)
                 {
                     lead = TimeSpan.FromSeconds(Math.Min(TuneInBurstSeconds, itemOffset.TotalSeconds));
                     itemOffset -= lead;
@@ -388,15 +409,22 @@ public class QuasiTvController : ControllerBase
                 var started = DateTime.UtcNow;
                 var banner = string.Empty;
                 var bumperRun = false;
+                var clipRun = false;
                 List<double>? pops = null;
                 List<PopupVideo.Bubble>? bubbles = null;
 
                 try
                 {
-                    if (inBumper && !bumperBroken)
+                    if (clip is not null)
+                    {
+                        clipRun = true;
+                        await RunClip(clip.Path, clipOffset, remaining, streamSeconds, useHw, brokenClips.Contains(clip.Path), run.Token).ConfigureAwait(false);
+                    }
+                    else if (inBumper && !bumperBroken)
                     {
                         showBanner = false; // the bumper already says what's on
-                        var bumperArgs = Bumper.Build(channel, slot, offset, Math.Clamp(Config.MaxHeight, 360, 1080), Path.Combine(workDir, "bumper"), out _);
+                        var bumperArgs = (slot.Host ? NightHost.Build(channel, slot, offset, Path.Combine(workDir, "host")) : null)
+                            ?? Bumper.Build(channel, slot, offset, Frame.Height, Path.Combine(workDir, "bumper"), out _);
                         if (bumperArgs is not null)
                         {
                             bumperRun = true;
@@ -405,7 +433,7 @@ public class QuasiTvController : ControllerBase
                         }
                     }
 
-                    if (!bumperRun)
+                    if (!bumperRun && !clipRun)
                     {
                         if (inBumper)
                         {
@@ -445,7 +473,7 @@ public class QuasiTvController : ControllerBase
                                 {
                                     var facts = await PopupVideo.FactsAsync(slot.Item, _http, _logger, TimeSpan.FromSeconds(2.5), run.Token).ConfigureAwait(false);
                                     var (popBubbles, popTimes) = await PopupVideo.BuildAsync(
-                                        _mediaEncoder.EncoderPath, facts, itemOffset, slot.Play, OutputHeight(slot.Item), Path.Combine(workDir, "popup"), _logger, run.Token).ConfigureAwait(false);
+                                        _mediaEncoder.EncoderPath, facts, itemOffset, slot.Play, Frame.Height, Path.Combine(workDir, "popup"), _logger, run.Token).ConfigureAwait(false);
                                     bubbles = popBubbles.Count > 0 ? popBubbles : null;
                                     pops = bubbles is not null && Config.PopupVideoSound && popTimes.Count > 0 ? popTimes : null;
 
@@ -472,6 +500,10 @@ public class QuasiTvController : ControllerBase
                 finally
                 {
                     active.CurrentRun = null;
+                    if (!inBumper && clip is null)
+                    {
+                        Seen.Watched(slot.Item, DateTime.UtcNow - started);
+                    }
                 }
 
                 var ran = DateTime.UtcNow - started;
@@ -487,6 +519,24 @@ public class QuasiTvController : ControllerBase
                 var expectedMin = TimeSpan.FromSeconds(Math.Min(3, remaining.TotalSeconds * 0.5));
                 if (ran < expectedMin)
                 {
+                    if (clipRun)
+                    {
+                        if (brokenClips.Add(clip!.Path))
+                        {
+                            _logger.LogWarning("QuasiTV: couldn't play the commercial {Path}; showing black for its spot", clip.Path);
+                        }
+                        else if (useHw)
+                        {
+                            useHw = false; // even plain black failed, so it isn't the clip
+                        }
+                        else
+                        {
+                            await Task.Delay(1000, ct).ConfigureAwait(false);
+                        }
+
+                        continue;
+                    }
+
                     if (bumperRun)
                     {
                         _logger.LogWarning("QuasiTV: bumper failed on {Channel}; skipping bumpers for this stream", channel.Name);
@@ -707,10 +757,9 @@ public class QuasiTvController : ControllerBase
     private async Task RunFfmpeg(string path, string audioMap, TimeSpan offset, TimeSpan? playFor, double tsOffsetSeconds, bool useHw, string banner, double burstSeconds, IReadOnlyList<PopupVideo.Bubble>? bubbles, IReadOnlyList<double>? pops, CancellationToken ct)
     {
         var inv = CultureInfo.InvariantCulture;
-        var maxH = Math.Clamp(Config.MaxHeight, 360, 1080);
 
-        // deinterlace DVDs, square the pixels, cap the height, normalize to 29.97 fps
-        var vf = $"yadif=deint=interlaced,scale=trunc(iw*sar/2)*2:ih,setsar=1,scale=-2:'min({maxH},ih)',fps=30000/1001" + banner;
+        // deinterlace DVDs, fit the picture in the channel's frame, normalize to 29.97 fps
+        var vf = $"yadif=deint=interlaced,{Frame.Fit()},fps=30000/1001" + banner;
         var af = string.Empty;
 
         // Starting a program from the top (after a bumper / previous show): short fade in.
@@ -810,6 +859,41 @@ public class QuasiTvController : ControllerBase
                     args.AddRange(new[] { "-af", af });
                 }
             }
+        }
+
+        args.AddRange(EncoderArgs(useHw, tsOffsetSeconds));
+        await Pump(args, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Play part of a commercial, or black with silence for its spot when the clip won't play.</summary>
+    private async Task RunClip(string path, TimeSpan offset, TimeSpan playFor, double tsOffsetSeconds, bool useHw, bool black, CancellationToken ct)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var info = Commercials.Info(path);
+        var args = HwInit(useHw);
+        if (black)
+        {
+            args.AddRange(new[] { "-re", "-f", "lavfi", "-i", $"color=c=black:s={Frame.Width}x{Frame.Height}:r=30000/1001" });
+        }
+        else
+        {
+            args.AddRange(new[] { "-re", "-ss", offset.TotalSeconds.ToString("0.000", inv), "-i", path });
+        }
+
+        // A silent clip still needs a sound track, or the stream loses its sound when the movie starts.
+        var sound = !black && info?.HasAudio != false;
+        if (!sound)
+        {
+            args.AddRange(new[] { "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo" });
+        }
+
+        var vf = black ? "setsar=1" : $"yadif=deint=interlaced,{Frame.Fit()},fps=30000/1001";
+        args.AddRange(new[] { "-t", playFor.TotalSeconds.ToString("0.000", inv), "-map", "0:v:0", "-map", sound ? "0:a:0?" : "1:a:0", "-vf", useHw ? vf + ",format=nv12,hwupload" : vf });
+        if (sound)
+        {
+            // Old ads come in at all sorts of volumes: bring them near the same level, a bit under the movies.
+            var gain = Math.Clamp(-23 - (info?.Volume ?? -23), -15, 12).ToString("0.0", inv);
+            args.AddRange(new[] { "-af", $"volume={gain}dB,alimiter=limit=0.9" });
         }
 
         args.AddRange(EncoderArgs(useHw, tsOffsetSeconds));
@@ -953,26 +1037,6 @@ public class QuasiTvController : ControllerBase
             _logger.LogDebug(ex, "QuasiTV: no stream info for {Item}; using the first audio track", item.Name);
             return "0:a:0?";
         }
-    }
-
-    /// <summary>Picture height after the channel's scaling (min of the file's height and the max height).</summary>
-    private static int OutputHeight(BaseItem item)
-    {
-        var maxH = Math.Clamp(Config.MaxHeight, 360, 1080);
-        try
-        {
-            var video = item.GetMediaStreams().FirstOrDefault(m => m.Type == MediaStreamType.Video);
-            if (video?.Height is int h && h > 0)
-            {
-                return Math.Min(maxH, h);
-            }
-        }
-        catch (Exception)
-        {
-            // no stream info
-        }
-
-        return maxH;
     }
 
     private static string? WideArt(BaseItem item)

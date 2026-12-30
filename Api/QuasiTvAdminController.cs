@@ -161,6 +161,40 @@ public class QuasiTvAdminController : ControllerBase
         public string? SeasonStart { get; set; }
 
         public string? SeasonEnd { get; set; }
+
+        public bool? UnseenOnly { get; set; }
+
+        /// <summary>Replaces all time of day blocks; an empty list clears them.</summary>
+        public List<DayBlock>? DayBlocks { get; set; }
+
+        /// <summary>Days as digits (0 = Sunday); empty turns marathons off.</summary>
+        public string? MarathonDays { get; set; }
+
+        public string? MarathonStart { get; set; }
+
+        public string? MarathonEvery { get; set; }
+
+        public string? DoubleDays { get; set; }
+
+        public string? DoubleStart { get; set; }
+
+        public bool? Host { get; set; }
+
+        public string? HostStart { get; set; }
+    }
+
+    private static string Days(string s) => string.Concat(s.Where(c => c is >= '0' and <= '6').Distinct().Order());
+
+    /// <summary>Settings page: how many commercials were found. <c>?scan=true</c> looks again first.</summary>
+    [HttpGet("commercials")]
+    public IActionResult CommercialsStatus([FromQuery] bool scan)
+    {
+        if (scan)
+        {
+            CommercialsService.ScanSoon();
+        }
+
+        return Ok(Commercials.Status());
     }
 
     public sealed class ShowBlockRequest
@@ -316,6 +350,16 @@ public class QuasiTvAdminController : ControllerBase
             eraAdd = o?.EraAdd ?? "off",
             seasonStart = o?.SeasonStart,
             seasonEnd = o?.SeasonEnd,
+            unseenOnly = o?.UnseenOnly ?? false,
+            isUnseen = def.Key == ChannelRules.UnseenKey,
+            dayBlocks = (o?.DayBlocks ?? new List<DayBlock>()).Select(b => new { days = b.Days, start = b.Start, end = b.End, kind = b.Kind, value = b.Value, wholeLibrary = b.WholeLibrary }),
+            marathonDays = o?.MarathonDays ?? string.Empty,
+            marathonStart = o?.MarathonStart ?? "12:00",
+            marathonEvery = o?.MarathonEvery ?? "weekly",
+            doubleDays = o?.DoubleDays ?? string.Empty,
+            doubleStart = o?.DoubleStart ?? "20:00",
+            host = o?.Host ?? false,
+            hostStart = o?.HostStart ?? "22:00",
             order = ChannelRules.InOrder(def, Config) ? "inorder" : "shuffle",
             inARow = o?.EpisodesInARow ?? 1,
             weighted = o?.Weighted ?? false,
@@ -444,6 +488,27 @@ public class QuasiTvAdminController : ControllerBase
             o.SeasonEnd = ChannelRules.ParseMonthDay(req.SeasonEnd) is int se ? $"{se / 100:00}-{se % 100:00}" : null;
         }
 
+        o.UnseenOnly = req.UnseenOnly ?? o.UnseenOnly;
+        o.Host = req.Host ?? o.Host;
+        o.MarathonDays = req.MarathonDays is null ? o.MarathonDays : Days(req.MarathonDays);
+        o.DoubleDays = req.DoubleDays is null ? o.DoubleDays : Days(req.DoubleDays);
+        o.MarathonEvery = req.MarathonEvery is "weekly" or "biweekly" or "monthly" ? req.MarathonEvery : o.MarathonEvery;
+        o.MarathonStart = ChannelScheduler.ParseTime(req.MarathonStart) is null ? o.MarathonStart : req.MarathonStart!.Trim();
+        o.DoubleStart = ChannelScheduler.ParseTime(req.DoubleStart) is null ? o.DoubleStart : req.DoubleStart!.Trim();
+        o.HostStart = ChannelScheduler.ParseTime(req.HostStart) is null ? o.HostStart : req.HostStart!.Trim();
+        if (req.DayBlocks is not null)
+        {
+            if (req.DayBlocks.Any(b => ChannelScheduler.ParseTime(b.Start) is null || ChannelScheduler.ParseTime(b.End) is null || string.IsNullOrWhiteSpace(b.Value) || Days(b.Days).Length == 0))
+            {
+                return BadRequest("Every time of day block needs days, a start, an end and something to play.");
+            }
+
+            o.DayBlocks = req.DayBlocks.Select(b => new DayBlock
+            {
+                Days = Days(b.Days), Start = b.Start.Trim(), End = b.End.Trim(), Kind = b.Kind, Value = b.Value.Trim(), WholeLibrary = b.WholeLibrary
+            }).ToList();
+        }
+
         return Changed(key);
     }
 
@@ -526,14 +591,9 @@ public class QuasiTvAdminController : ControllerBase
     public IActionResult RebuildAll()
     {
         Credits.ClearCache();
-        var keys = ChannelScheduler.GetChannels(_library).Select(c => c.Def.Key).ToList();
-        foreach (var key in keys)
-        {
-            ChannelScheduler.Replan(_library, key);
-        }
-
+        var count = ChannelScheduler.ReplanAll(_library);
         GuideRefresher.Request();
-        return Ok(new { ok = true, channels = keys.Count });
+        return Ok(new { ok = true, channels = count });
     }
 
     /// <summary>Throw away the planned schedule after what's on now and plan it again.</summary>

@@ -132,6 +132,28 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>A music video won't air again on the same channel within this many hours (when the channel has enough to pick from).</summary>
     public int MusicVideoNoRepeatHours { get; set; } = 6;
+
+    // ---- commercial breaks
+
+    /// <summary>Play clips from <see cref="CommercialsFolder"/> between movies.</summary>
+    public bool Commercials { get; set; } = false;
+
+    /// <summary>Folder of old ads and trailers, as Jellyfin sees it. A subfolder named after a channel (or its number) plays only there.</summary>
+    public string CommercialsFolder { get; set; } = string.Empty;
+
+    /// <summary>About how long each break runs.</summary>
+    public int CommercialSeconds { get; set; } = 90;
+
+    /// <summary>Also run breaks when one TV show changes to another.</summary>
+    public bool CommercialsBetweenShows { get; set; } = false;
+
+    // ---- Haven't Seen It
+
+    /// <summary>Whose watched list counts (Jellyfin user id). Empty = the server's administrators.</summary>
+    public string SeenUserId { get; set; } = string.Empty;
+
+    /// <summary>A movie watched most of the way through on a channel counts as seen too.</summary>
+    public bool SeenOnChannels { get; set; } = true;
 }
 
 /// <summary>Editor overrides for one channel (by key).</summary>
@@ -199,6 +221,53 @@ public class ChannelOverride
     public string? SeasonStart { get; set; }
 
     public string? SeasonEnd { get; set; }
+
+    // ---- programming (0.9.9)
+
+    /// <summary>Leave out movies that have already been seen.</summary>
+    public bool UnseenOnly { get; set; }
+
+    /// <summary>What to play at certain times. The first block that matches wins; outside all of them the channel plays as usual.</summary>
+    public List<DayBlock> DayBlocks { get; set; } = new();
+
+    /// <summary>Marathon days as digits, 0 = Sunday to 6 = Saturday. Empty = no marathons.</summary>
+    public string MarathonDays { get; set; } = string.Empty;
+
+    /// <summary>"HH:mm"</summary>
+    public string MarathonStart { get; set; } = "12:00";
+
+    /// <summary>"weekly", "biweekly" or "monthly" (first one of the month).</summary>
+    public string MarathonEvery { get; set; } = "weekly";
+
+    /// <summary>Double feature days, same digits.</summary>
+    public string DoubleDays { get; set; } = string.Empty;
+
+    public string DoubleStart { get; set; } = "20:00";
+
+    /// <summary>The late night host introduces movies from <see cref="HostStart"/> until 5 AM.</summary>
+    public bool Host { get; set; }
+
+    public string HostStart { get; set; } = "22:00";
+}
+
+/// <summary>"Saturdays 6:00 to 12:00: cartoons".</summary>
+public class DayBlock
+{
+    /// <summary>Days as digits, 0 = Sunday to 6 = Saturday. A block that runs past midnight belongs to the day it starts.</summary>
+    public string Days { get; set; } = "0123456";
+
+    public string Start { get; set; } = "06:00";
+
+    public string End { get; set; } = "12:00";
+
+    /// <summary>"genre", "tag" or "rating".</summary>
+    public string Kind { get; set; } = "rating";
+
+    /// <summary>Genre or tag name; for ratings "family", "teen" or "adult".</summary>
+    public string Value { get; set; } = "family";
+
+    /// <summary>true = pick from the whole library, false = only from what this channel already has.</summary>
+    public bool WholeLibrary { get; set; }
 }
 
 /// <summary>How many episodes of one show to play in a row on a channel.</summary>

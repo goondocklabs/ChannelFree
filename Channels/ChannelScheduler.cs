@@ -10,22 +10,44 @@ namespace Jellyfin.Plugin.QuasiTV.Channels;
 /// (less than its runtime when the end credits are cut short: <paramref name="Trimmed"/>).</summary>
 public sealed record Slot(BaseItem Item, DateTime StartUtc, DateTime EndUtc, TimeSpan Bumper = default, TimeSpan Play = default, bool Trimmed = false)
 {
-    /// <summary>When the item itself starts (after the bumper).</summary>
-    public DateTime ItemStartUtc => StartUtc + Bumper;
+    /// <summary>Commercials / trailers that play before the bumper.</summary>
+    public IReadOnlyList<Clip> Breaks { get; init; } = Array.Empty<Clip>();
+
+    public TimeSpan BreakTime => TimeSpan.FromTicks(Breaks.Sum(b => b.Ticks));
+
+    /// <summary>"FRIDAY THE 13TH MARATHON  ·  2 OF 8" while a marathon or double feature is on.</summary>
+    public string? EventLabel { get; init; }
+
+    /// <summary>The bumper is the late night host's introduction.</summary>
+    public bool Host { get; init; }
+
+    /// <summary>When the item itself starts (after the commercials and the bumper).</summary>
+    public DateTime ItemStartUtc => StartUtc + BreakTime + Bumper;
 }
 
 /// <summary>A live channel: its definition + current content pool.</summary>
 public sealed class QuasiChannel
 {
-    public QuasiChannel(ChannelDef def, IReadOnlyList<Unit> pool, bool inOrder = false, int inARow = 1, IReadOnlyDictionary<Guid, int>? showInARow = null, IReadOnlyDictionary<Guid, double>? weights = null)
+    public QuasiChannel(ChannelDef def, IReadOnlyList<Unit> pool, bool inOrder = false, int inARow = 1, IReadOnlyDictionary<Guid, int>? showInARow = null, IReadOnlyDictionary<Guid, double>? weights = null, ChannelOverride? extras = null, TimeSpan movieGap = default)
     {
         Weights = weights;
+        Extras = extras;
+        MovieGap = movieGap;
         Def = def;
         Pool = pool;
         InOrder = inOrder;
         InARow = Math.Clamp(inARow, 1, 6);
         ShowInARow = showInARow ?? new Dictionary<Guid, int>();
     }
+
+    /// <summary>Time of day blocks, marathons, double features and the late night host.</summary>
+    public ChannelOverride? Extras { get; }
+
+    /// <summary>How long a movie waits before it can come back on this channel (shorter on channels with few movies).</summary>
+    public TimeSpan MovieGap { get; }
+
+    /// <summary>What each time of day block can play, worked out once per channel rebuild.</summary>
+    internal Dictionary<int, IReadOnlyList<Unit>> BlockPools { get; } = new();
 
     /// <summary>Episodes played back-to-back when a show comes up (channel default).</summary>
     public int InARow { get; }
@@ -57,13 +79,12 @@ public sealed class QuasiChannel
 /// (~3 days ahead) in "schedule time". Real time = schedule time + the channel's shift
 /// (shifts come from Record-jumps / restarts). Nothing plays until someone tunes in.
 /// </summary>
-public static class ChannelScheduler
+public static partial class ChannelScheduler
 {
     private static readonly TimeSpan CacheFor = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan Ahead = TimeSpan.FromDays(3);
     private static readonly TimeSpan ExtendWhenBelow = TimeSpan.FromDays(2);
     private static readonly TimeSpan KeepBehind = TimeSpan.FromHours(12);
-    private static readonly TimeSpan MovieNoRepeat = TimeSpan.FromDays(2);
     private const int ShowGap = 2;
 
     private static readonly object Gate = new();
@@ -84,6 +105,8 @@ public static class ChannelScheduler
             if (_channels is null || _index is null || DateTime.UtcNow - _builtAt > CacheFor)
             {
                 _index = LibraryIndex.Build(library);
+                Seen.Refresh(library);
+                _airings = null;
                 if (!Config.StarterLineupDone && ChannelRules.PickStarterLineup(_index, Config))
                 {
                     Config.StarterLineupDone = true;
@@ -113,7 +136,7 @@ public static class ChannelScheduler
                             weights = ChannelRules.RankWeights(ranked);
                         }
 
-                        return new QuasiChannel(def, pool, ChannelRules.InOrder(def, Config), o?.EpisodesInARow ?? 1, perShow, weights);
+                        return new QuasiChannel(def, pool, ChannelRules.InOrder(def, Config), o?.EpisodesInARow ?? 1, perShow, weights, o, MovieGapFor(pool));
                     })
                     .Where(c => c.Pool.Count > 0)
                     .OrderBy(c => c.Number)
@@ -131,6 +154,7 @@ public static class ChannelScheduler
         lock (Gate)
         {
             _channels = null;
+            _airings = null;
         }
     }
 
@@ -199,8 +223,13 @@ public static class ChannelScheduler
 
                 if (_index!.Playable.TryGetValue(e.ItemId, out var item))
                 {
-                    var play = e.PlayTicks > 0 ? e.PlayTicks : e.Ticks - e.BumperTicks;
-                    result.Add(new Slot(item, e.Start.AddTicks(shift), end.AddTicks(shift), TimeSpan.FromTicks(e.BumperTicks), TimeSpan.FromTicks(play), e.Trimmed));
+                    var play = e.PlayTicks > 0 ? e.PlayTicks : e.Ticks - e.BumperTicks - (e.Breaks?.Sum(b => b.Ticks) ?? 0);
+                    result.Add(new Slot(item, e.Start.AddTicks(shift), end.AddTicks(shift), TimeSpan.FromTicks(e.BumperTicks), TimeSpan.FromTicks(play), e.Trimmed)
+                    {
+                        Breaks = e.Breaks is { Count: > 0 } ? e.Breaks : Array.Empty<Clip>(),
+                        EventLabel = e.EventLabel,
+                        Host = e.Host
+                    });
                 }
             }
 
@@ -262,6 +291,7 @@ public static class ChannelScheduler
             }
 
             entry.ShiftTicks += ticks;
+            _airings = null;
             Plugin.Instance!.SaveConfiguration();
         }
     }
@@ -272,8 +302,10 @@ public static class ChannelScheduler
     private static void TrimAfter(ChannelState state, DateTime schedTime)
     {
         var cut = state.Entries.FindIndex(e => e.Start > schedTime);
+        ForgetAfter(state, schedTime);
         if (cut >= 0)
         {
+            RequeueEvents(state, cut);
             // Episodes we'd drawn for the discarded plan go back into their show's deck.
             foreach (var e in state.Entries.Skip(cut).Where(e => e.ItemId != e.UnitId))
             {
@@ -308,12 +340,14 @@ public static class ChannelScheduler
             .Select(u => u.IsSeries && _index!.EpisodesBySeries.TryGetValue(u.Id, out var eps) ? $"{u.Id:N}:{eps.Count}" : u.Id.ToString("N"))
             .OrderBy(x => x, StringComparer.Ordinal);
         var joined = string.Join(",", parts) + $"|{channel.InOrder}|{channel.InARow}|" + (channel.Weights is null ? "-" : string.Join(",", channel.Weights.OrderByDescending(k => k.Value).Select(k => k.Key.ToString("N"))))
+            + ExtrasSignature(channel)
             + $"|b{Config.ShowBumpers}:{Config.BumperSeconds}|c{Config.TrimCredits}:{Config.CreditsKeepSecondsTv}:{Config.CreditsKeepSecondsMovie}";
         return Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(joined)));
     }
 
-    /// <summary>Hours of the guide kept as-is when the library changes (so what's on soon doesn't reshuffle).</summary>
-    private static readonly TimeSpan KeepStableAhead = TimeSpan.FromHours(6);
+    /// <summary>How much of the guide is kept as-is when the library changes. A guide refresh waits until nobody is
+    /// watching, so everything a viewer is likely to look at has to stay true until that refresh gets its chance.</summary>
+    private static readonly TimeSpan KeepStableAhead = TimeSpan.FromHours(24);
 
     /// <summary>True (once) if channels were added/removed/renamed/renumbered since last check.</summary>
     public static bool LineupChanged(ILibraryManager library)
@@ -365,6 +399,7 @@ public static class ChannelScheduler
         var cutoff = (fromSched < nowSched ? fromSched : nowSched) - KeepBehind;
         if (state.Entries.RemoveAll(e => e.Start.AddTicks(e.Ticks) < cutoff) > 0)
         {
+            PruneHistory(state, nowSched);
             changed = true;
         }
 
@@ -372,6 +407,7 @@ public static class ChannelScheduler
         if (state.Entries.Count == 0 || state.Entries[^1].Start.AddTicks(state.Entries[^1].Ticks) < fromSched)
         {
             state.Entries.Clear();
+            state.Queue.Clear();
             var start = fromSched < nowSched ? fromSched : nowSched;
             state.Entries.AddRange(Next(channel, state, new DateTime(start.Ticks - (start.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Utc)));
             changed = true;
@@ -430,21 +466,44 @@ public static class ChannelScheduler
             }
         }
 
-        var pool = channel.Pool;
+        var special = NextSpecial(channel, state, start);
+        if (special is not null)
+        {
+            return new List<Entry> { special };
+        }
+
+        var pool = PoolAt(channel, start);
 
         // Weighted channels only forbid back-to-back repeats (the 2-show gap would cap the top title at 33%).
         var gap = Math.Min(channel.Weights is null ? ShowGap : 1, Math.Max(0, pool.Count - 1));
         var recent = state.Recent.TakeLast(gap).ToHashSet();
 
         var videoNoRepeat = TimeSpan.FromHours(Math.Clamp(Config.MusicVideoNoRepeatHours, 0, 168));
-        bool MovieOk(Unit u) => u.IsSeries || !state.LastAired.TryGetValue(u.Id.ToString("N"), out var t)
-            || start - t >= (_index!.Playable.TryGetValue(u.Id, out var it) && it is MusicVideo ? videoNoRepeat : MovieNoRepeat);
+        bool MovieOk(Unit u)
+        {
+            if (u.IsSeries || !_index!.Playable.TryGetValue(u.Id, out var it))
+            {
+                return true;
+            }
+
+            if (it is MusicVideo)
+            {
+                return !state.LastAired.TryGetValue(u.Id.ToString("N"), out var t) || start - t >= videoNoRepeat;
+            }
+
+            return SinceOnChannel(channel, state, it, start) >= channel.MovieGap;
+        }
 
         var eligible = pool.Where(u => !recent.Contains(u.Id) && MovieOk(u)).ToList();
         Unit pick;
         if (eligible.Count > 0)
         {
             pick = channel.Weights is { } w ? WeightedPick(eligible, w) : eligible[Random.Shared.Next(eligible.Count)];
+            if (IsMovie(pick))
+            {
+                // A movie's turn: play one the other channels haven't had lately and don't have coming up.
+                pick = FreshestMovie(channel, eligible.Where(IsMovie).ToList(), start);
+            }
         }
         else
         {
@@ -455,7 +514,7 @@ public static class ChannelScheduler
                 fallback = pool.ToList();
             }
 
-            pick = fallback.OrderBy(u => state.LastAired.TryGetValue(u.Id.ToString("N"), out var t) ? t : DateTime.MinValue).First();
+            pick = fallback.OrderBy(u => LastOn(state, u)).First();
         }
 
         var itemIds = pick.IsSeries ? DrawEpisodeBlock(state, pick.Id, channel.BlockFor(pick.Id)) : new List<Guid> { pick.Id };
@@ -467,13 +526,14 @@ public static class ChannelScheduler
         }
 
         state.LastAired[pick.Id.ToString("N")] = start;
+        Remember(channel, state, pick.Id, start);
 
         var entries = new List<Entry>();
         var cursor = start;
         Guid? prevUnit = state.Entries.Count > 0 ? state.Entries[^1].UnitId : null;
         foreach (var itemId in itemIds)
         {
-            var e = MakeEntry(itemId, pick.Id, cursor, prevUnit);
+            var e = MakeEntry(channel, itemId, pick.Id, cursor, prevUnit);
             entries.Add(e);
             cursor = cursor.AddTicks(e.Ticks);
             prevUnit = pick.Id;
@@ -512,12 +572,13 @@ public static class ChannelScheduler
         }
 
         state.LastAired[unitId.ToString("N")] = start;
+        Remember(channel, state, itemId, start);
         Guid? prevUnit = state.Entries.Count > 0 ? state.Entries[^1].UnitId : null;
-        return MakeEntry(itemId, unitId, start, prevUnit);
+        return MakeEntry(channel, itemId, unitId, start, prevUnit);
     }
 
     /// <summary>One schedule entry: optional bumper (new show/movie coming up) + the item, credits trimmed.</summary>
-    private static Entry MakeEntry(Guid itemId, Guid unitId, DateTime start, Guid? prevUnit)
+    private static Entry MakeEntry(QuasiChannel channel, Guid itemId, Guid unitId, DateTime start, Guid? prevUnit)
     {
         var runtime = TimeSpan.TicksPerMinute * 22;
         var play = runtime;
@@ -534,7 +595,24 @@ public static class ChannelScheduler
             ? TimeSpan.FromSeconds(Math.Clamp(Config.BumperSeconds, 2, 15)).Ticks
             : 0;
 
-        return new Entry { ItemId = itemId, UnitId = unitId, Start = start, Ticks = bumper + play, BumperTicks = bumper, PlayTicks = play, Trimmed = trimmed };
+        var newTitle = prevUnit is Guid before && before != unitId && item is not null and not MusicVideo;
+        var breaks = newTitle && (item is not MediaBrowser.Controller.Entities.TV.Episode || Config.CommercialsBetweenShows)
+            ? Commercials.Pick(channel)
+            : new List<Clip>();
+        var breakTicks = breaks.Sum(b => b.Ticks);
+
+        // Late at night the host introduces the movie in place of the Up Next card.
+        var host = newTitle && item is not MediaBrowser.Controller.Entities.TV.Episode && HostIsUp(channel, start.AddTicks(breakTicks));
+        if (host)
+        {
+            bumper = NightHost.Length.Ticks;
+        }
+
+        return new Entry
+        {
+            ItemId = itemId, UnitId = unitId, Start = start, Ticks = breakTicks + bumper + play, BumperTicks = bumper, PlayTicks = play, Trimmed = trimmed,
+            Breaks = breaks.Count > 0 ? breaks : null, Host = host
+        };
     }
 
     private static List<(Guid ItemId, Guid UnitId)> Playlist(QuasiChannel channel)
@@ -747,6 +825,18 @@ public static class ChannelScheduler
         /// <summary>Episodes each show had when its deck was last filled (to spot new ones).</summary>
         public Dictionary<string, List<Guid>> Known { get; set; } = new();
 
+        /// <summary>Every time each movie was on (by IMDb id, so renames don't lose it), about six weeks back plus what's planned.</summary>
+        public Dictionary<string, List<DateTime>> History { get; set; } = new();
+
+        /// <summary>The rest of a marathon or double feature that has started.</summary>
+        public List<Queued> Queue { get; set; } = new();
+
+        /// <summary>Last day each kind of event was planned: "marathon" -> "2027-01-02".</summary>
+        public Dictionary<string, string> EventDays { get; set; } = new();
+
+        /// <summary>When each series last had a marathon here.</summary>
+        public Dictionary<string, DateTime> Marathons { get; set; } = new();
+
         /// <summary>Content fingerprint the current plan was made from.</summary>
         public string? Signature { get; set; }
     }
@@ -769,5 +859,24 @@ public static class ChannelScheduler
 
         /// <summary>End credits cut short (fade out at the end).</summary>
         public bool Trimmed { get; set; }
+
+        /// <summary>Commercials before the bumper.</summary>
+        public List<Clip>? Breaks { get; set; }
+
+        /// <summary>"marathon:2027-01-02:9735" when this is part of a marathon or double feature.</summary>
+        public string? EventId { get; set; }
+
+        public string? EventLabel { get; set; }
+
+        public bool Host { get; set; }
+    }
+
+    public sealed class Queued
+    {
+        public Guid ItemId { get; set; }
+
+        public string EventId { get; set; } = string.Empty;
+
+        public string EventLabel { get; set; } = string.Empty;
     }
 }

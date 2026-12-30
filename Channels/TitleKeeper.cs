@@ -104,6 +104,13 @@ public static class TitleKeeper
         return changed;
     }
 
+    /// <summary>One stable name for a title: two copies of the same movie share it. Falls back to Jellyfin's own id.</summary>
+    public static string Key(BaseItem item)
+    {
+        var keys = KeysOf(item);
+        return keys.Count > 0 ? keys[0] : item.Id.ToString("N");
+    }
+
     private static IEnumerable<Guid> Picks(PluginConfiguration cfg)
         => cfg.KeepCredits.Concat(cfg.Overrides.SelectMany(o =>
             o.Added.Concat(o.Removed).Concat(o.Ranking).Concat(o.ShowBlocks.Select(b => b.SeriesId))));

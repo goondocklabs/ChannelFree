@@ -13,5 +13,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService<RecordWatcher>();
         serviceCollection.AddHostedService<Startup>();
         serviceCollection.AddHostedService<ReleasedBy>();
+        serviceCollection.AddHostedService<SeenService>();
+        serviceCollection.AddHostedService<CommercialsService>();
     }
 }
