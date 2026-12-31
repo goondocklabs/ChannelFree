@@ -206,18 +206,22 @@ public static class GuideRefresher
         }
 
         var now = DateTime.UtcNow;
-        var ours = ChannelScheduler.GetChannels(_library).ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
+        var ours = ChannelScheduler.GetChannels(_library);
         if (ours.Count == 0)
         {
             return;
         }
 
         var startsByChannel = new Dictionary<string, HashSet<long>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ch in ours.Values)
+        foreach (var ch in ours)
         {
-            startsByChannel[ch.Name] = ChannelScheduler.Slots(ch, now.AddHours(-6), now.AddDays(3))
-                .Select(sl => sl.StartUtc.Ticks / TimeSpan.TicksPerSecond)
-                .ToHashSet();
+            // Two channels can share a name; a program is only stale if it's on neither.
+            if (!startsByChannel.TryGetValue(ch.Name, out var starts))
+            {
+                startsByChannel[ch.Name] = starts = new HashSet<long>();
+            }
+
+            starts.UnionWith(ChannelScheduler.Slots(ch, now.AddHours(-6), now.AddDays(3)).Select(sl => sl.StartUtc.Ticks / TimeSpan.TicksPerSecond));
         }
 
         var programs = _library.GetItemList(new InternalItemsQuery
@@ -236,13 +240,13 @@ public static class GuideRefresher
                 channelNames[p.ChannelId] = chName;
             }
 
-            if (chName is null || !startsByChannel.TryGetValue(chName, out var starts))
+            if (chName is null || !startsByChannel.TryGetValue(chName, out var known))
             {
                 continue; // not one of our channels
             }
 
             var start = DateTime.SpecifyKind(p.StartDate, DateTimeKind.Utc).Ticks / TimeSpan.TicksPerSecond;
-            if (starts.Contains(start) || starts.Contains(start - 1) || starts.Contains(start + 1))
+            if (known.Contains(start) || known.Contains(start - 1) || known.Contains(start + 1))
             {
                 continue; // still on the schedule
             }

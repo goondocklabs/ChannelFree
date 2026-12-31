@@ -499,6 +499,14 @@ public static partial class ChannelScheduler
         if (eligible.Count > 0)
         {
             pick = channel.Weights is { } w ? WeightedPick(eligible, w) : eligible[Random.Shared.Next(eligible.Count)];
+            if (channel.Weights is null)
+            {
+                eligible = ShowsOrRest(pool, eligible);
+                pick = eligible[0].IsSeries && eligible.All(u => u.IsSeries)
+                    ? FreshestShow(channel, state, eligible, start)
+                    : eligible[Random.Shared.Next(eligible.Count)];
+            }
+
             if (IsMovie(pick))
             {
                 // A movie's turn: play one the other channels haven't had lately and don't have coming up.

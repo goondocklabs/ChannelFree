@@ -28,6 +28,53 @@ public static partial class ChannelScheduler
 
     private static bool IsMovie(Unit u) => !u.IsSeries && _index!.Playable.TryGetValue(u.Id, out var it) && it is Movie;
 
+    /// <summary>What we keep track of across channels: movies, and shows as a whole (not each episode).</summary>
+    private static string? TrackKey(Guid id)
+        => _index!.Playable.TryGetValue(id, out var it)
+            ? (it is Movie ? TitleKeeper.Key(it) : null)
+            : (_index.SeriesById.TryGetValue(id, out var s) ? TitleKeeper.Key(s) : null);
+
+    /// <summary>
+    /// Mixed channels: is it a show's turn or a movie's? By count alone a few shows never get past hundreds of movies, so
+    /// shows are owed about 3% of the turns each, up to a third together. Channels with only one kind are left as they are.
+    /// </summary>
+    private static List<Unit> ShowsOrRest(IReadOnlyList<Unit> pool, List<Unit> eligible)
+    {
+        var shows = eligible.Where(u => u.IsSeries).ToList();
+        if (shows.Count == 0 || shows.Count == eligible.Count)
+        {
+            return eligible;
+        }
+
+        var count = pool.Count(u => u.IsSeries);
+        var share = Math.Max(count / (double)pool.Count, Math.Min(1 / 3.0, 0.03 * count));
+        return Random.Shared.NextDouble() < share ? shows : eligible.Where(u => !u.IsSeries).ToList();
+    }
+
+    /// <summary>
+    /// Whose turn is it? Half the time the show that has waited longest on this channel, so nothing on it is ever left out.
+    /// The other half, one that has waited long across the lineup (not counting a channel that plays only that show).
+    /// </summary>
+    private static Unit FreshestShow(QuasiChannel channel, ChannelState state, List<Unit> shows, DateTime start)
+    {
+        var all = AllAirings();
+        if (Random.Shared.Next(2) == 0)
+        {
+            DateTime Last(Unit u) => TrackKey(u.Id) is string k && state.History.TryGetValue(k, out var times) && times.Count > 0 ? times.Max() : DateTime.MinValue;
+            return shows.OrderBy(Last).ThenBy(_ => Random.Shared.Next()).First();
+        }
+
+        var oneShow = _channels!.Where(c => c.Pool.Count == 1 && c.Id != channel.Id).Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var real = start.Ticks + GetShift(channel.Id);
+        var waited = shows.Select(u => (Unit: u, Gap: TrackKey(u.Id) is string key && all.TryGetValue(key, out var list)
+                ? list.Where(a => !oneShow.Contains(a.Channel)).Select(a => Math.Abs(real - a.Real)).DefaultIfEmpty(long.MaxValue).Min()
+                : long.MaxValue))
+            .OrderByDescending(x => x.Gap).ThenBy(_ => Random.Shared.Next()).ToList();
+
+        // From the half that has waited longest, so the order still changes.
+        return waited[Random.Shared.Next((waited.Count + 1) / 2)].Unit;
+    }
+
     /// <summary>Two weeks, or most of the way through the channel's movies when it has fewer than that.</summary>
     private static TimeSpan MovieGapFor(IEnumerable<Unit> pool)
     {
@@ -72,9 +119,8 @@ public static partial class ChannelScheduler
 
         foreach (var (id, at) in state.LastAired)
         {
-            if (Guid.TryParse(id, out var g) && _index!.Playable.TryGetValue(g, out var it) && it is Movie)
+            if (Guid.TryParse(id, out var g) && TrackKey(g) is string key)
             {
-                var key = TitleKeeper.Key(it);
                 if (!state.History.TryGetValue(key, out var times))
                 {
                     state.History[key] = times = new List<DateTime>();
@@ -87,13 +133,12 @@ public static partial class ChannelScheduler
 
     private static void Remember(QuasiChannel channel, ChannelState state, Guid itemId, DateTime start)
     {
-        if (!_index!.Playable.TryGetValue(itemId, out var it) || it is not Movie)
+        if (TrackKey(itemId) is not string key)
         {
             return;
         }
 
         var all = AllAirings(); // before adding, so it isn't counted twice
-        var key = TitleKeeper.Key(it);
         if (!state.History.TryGetValue(key, out var times))
         {
             state.History[key] = times = new List<DateTime>();
